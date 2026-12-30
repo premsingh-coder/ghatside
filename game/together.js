@@ -1,0 +1,43 @@
+// Things to do with friends: gestures and quick words, tag, and a race from here to anywhere on the map.
+import { T, clamp } from './util.js'; import { P, C, keys, hooks, teleport, enter } from './play.js'; import { KIND, route } from './actors.js'; import { G, PL, begin, stop, pay, beamAt, spawn } from './games.js'; import { byId } from './kit.js'; import { snd } from './sound.js'; import { ui, tr, store } from './ui.js'; import { nearest } from './landmarks.js';
+const $ = s => document.querySelector(s), num = (v, a, b, d = 0) => Number.isFinite(v) ? clamp(v, a, b) : d, A = new T.Vector3(), B = new T.Vector3(), H = (a, b) => { A.set(...a); B.set(...b); return [A, B]; }, s = Math.sin;
+/* hands for each gesture, measured from the feet: left, then right */
+export const EMO = [
+  ['Wave', 'हात हलवा', 'Hello!', 'नमस्कार मंडळी!', t => H([.28, .92, .06], [-.36 + s(t * 9) * .13, 1.86, .18])],
+  ['Namaste', 'नमस्ते', 'Namaste', 'नमस्ते', () => H([.035, 1.32, .27], [-.035, 1.32, .27])],
+  ['Cheer', 'जल्लोष', 'Shabbash!', 'शाब्बास!', t => H([.3, 1.9 + s(t * 11) * .09, .08], [-.3, 1.9 + s(t * 11 + .5) * .09, .08])],
+  ['Dance', 'नाचा', 'Ganpati Bappa Morya!', 'गणपती बाप्पा मोरया!', t => H([.34 + s(t * 6) * .1, 1.55 + s(t * 6) * .32, .22], [-.34 + s(t * 6) * .1, 1.55 - s(t * 6) * .32, .22])],
+  ['Point', 'दाखवा', 'Look there!', 'तिकडे बघा!', () => H([.26, .92, .06], [-.16, 1.5, .62])],
+  ['Come', 'या', 'Follow me', 'माझ्यामागे या', t => H([.26, .92, .06], [-.22, 1.42 + s(t * 8) * .1, .42 - s(t * 8) * .14])],
+  ['Wait', 'थांबा', 'Wait for me!', 'थांबा थांबा!', () => H([.18, 1.35, .5], [-.18, 1.35, .5])],
+  ['Chai', 'चहा', 'Cutting chai?', 'कटिंग घ्यायचा?', t => H([.24, .95, .1], [-.05, 1.4 + s(t * 3) * .1, .3])]];
+let mine = null, open = 0, host = null, tag = null, run = null, me = null, scene; const seen = { em: 0, tg: 0, rc: 0 }, board = [];
+/** One's own gesture, or null. */
+export const gesture = () => { if (!mine || P.mode !== 'foot' || P.sw || P.lock) return null; const t = (performance.now() - mine.t) / 1000; if (t > 4 || Math.hypot(P.vx, P.vz) > .6) { mine = null; return null; } return EMO[mine.i][4](t); };
+export function emote(i) { mine = { i, t: performance.now() }; show(0); ui.big2(tr(EMO[i][2], EMO[i][3])); snd.pop(); host?.send({ em: { i, t: Date.now() } }); }
+function show(v) { open = v; const e = $('#emo'); e.hidden = !v; if (v && !e.childElementCount) EMO.forEach((m, i) => { const b = document.createElement('button'); b.dataset.i = i; b.onclick = () => emote(i); e.append(b); }); if (v) [...e.children].forEach((b, i) => { b.textContent = tr(EMO[i][0], EMO[i][1]); }); }
+export const toggle = () => show(!open);
+/** o: send(fields), list of friends, scene. */
+export function initTogether(o) { host = o; $('#emob').onclick = toggle; }
+/** Bits of a friend's news that belong here. */
+export function heard(f, q, now) {
+  const e = q.em, t = num(e?.t, 0, now + 6e4); if (t > (f.em || 0)) { const first = f.em === undefined; f.em = t; if (!first && Number.isInteger(e.i) && EMO[e.i]) { f.ge = { i: e.i, t: performance.now() }; if (Math.hypot(f.x - P.x, f.z - P.z) < 60) snd.pop(); } } else f.em ??= 0;
+  const g = q.tg, u = num(g?.t, 0, now + 6e4); if (g && u > seen.tg && now - u < 200000 && typeof g.on === 'string') { seen.tg = u; tagNow(g); }
+  const r = q.rc, w = num(r?.t, 0, now + 6e4); if (r && w > seen.rc && now - w < 25000) { seen.rc = w; const p = PL.find(p => p.id === r.p); if (p) { run = { p, k: typeof r.k === 'string' && Object.hasOwn(KIND, r.k) ? r.k : 'bike', at: performance.now() + Math.max(4000, 20000 - (now - w)), n: f.n, x: f.x, z: f.z, f }; ui.toast(`${f.n} wants to race to ${p.n[0]}.`, `${f.n}: ${p.n[1]} पर्यंत शर्यत?`); snd.bell(); } }
+  const c = q.sc, ct = num(c?.t, 0, now + 6e4); if (ct > (f.sc2 || 0)) { const first = f.sc2 === undefined; f.sc2 = ct; const v = num(c.v, 0, 1e7), d = typeof c.id === 'string' && Object.hasOwn(byId, c.id) ? byId[c.id] : null; if (c.id === 'grp') { if (!first) { ui.toast(`${f.n} got there in ${ui.time(v)}.`, `${f.n} ${ui.time(v)} मध्ये पोहोचले.`); board.unshift([f.n, tr('Race together', 'एकत्र शर्यत'), ui.time(v)]); } } else if (d && !first) { const F = d.f || (x => x), b = store.best?.[d.id]; ui.toast(`${f.n}: ${F(v)} in ${d.n[0]}.${b === undefined ? ' Your turn.' : (d.lo ? b < v : b > v) ? ' You still lead.' : ' That beats you.'}`, `${f.n}: ${d.n[1]} ${F(v)}`); board.unshift([f.n, tr(...d.n), String(F(v))]); } board.length = Math.min(board.length, 8); } else f.sc2 ??= 0;
+}
+export const scores = () => board; export const said = f => f.ge && performance.now() - f.ge.t < 4000 ? EMO[f.ge.i] : null;
+export function join() { if (!run || performance.now() > run.at) return null; const r = run; return { t: [`Race ${r.n} to ${r.p.n[0]}`, `${r.n} सोबत शर्यत: ${r.p.n[1]}`], fn: () => { run = null; line(r); } }; }
+/* ---------- a race from here to there ---------- */
+export function callRace(id) { const o = PL.filter(p => { const d = Math.hypot(p.x - P.x, p.z - P.z); return d > 500 && d < 3600 && p.id !== 'dukes'; }), p = PL.find(p => p.id === id) || o[Math.random() * o.length | 0] || PL[0], k = P.veh && !KIND[P.veh.k].air && !KIND[P.veh.k].boat ? P.veh.k : 'bike', t = Date.now(); seen.rc = t; host?.send({ rc: { t, p: p.id, k } }); line({ p, k, at: performance.now() + 20000, x: P.x, z: P.z, own: 1 }); }
+function line(r) {
+  stop(true); const q = nearest(r.x, r.z, /trunk|tert|resid|primary|unclass|service/, 400), w = route(q.x ?? r.x, q.z ?? r.z, r.p.x, r.p.z), n = r.own ? 0 : 1 + (Math.random() * 3 | 0), p = w?.p; let h = q.h || 0; if (p?.[4]) h = Math.atan2(p[4][0] - p[0][0], p[4][2] - p[0][2]); const o = (n % 2 ? 1 : -1) * 1.5, b = -3.6 * n, x = (q.x ?? r.x) + Math.cos(h) * o + s(h) * b, z = (q.z ?? r.z) - Math.sin(h) * o + Math.cos(h) * b; if (P.veh) hooks.dropNow?.(); teleport(x, z, h); enter(spawn(r.k, x, z, h)); let go = 0, last = 9, rx = 1e9, rz = 0, t0 = 0;
+  begin({ q: ['Race together', 'एकत्र शर्यत'], tick() { const now = performance.now(); if (!go) { const c = Math.ceil((r.at - now) / 1000); P.vx = P.vz = P.v = 0; this.info = [`→ ${tr(...r.p.n)}`, tr(`Starts in ${Math.max(0, c)}`, `${Math.max(0, c)} मध्ये सुरू`)]; if (c !== last && c <= 3 && c > 0) { ui.big(c); snd.tick(); } last = c; if (c <= 0) { go = 1; t0 = now; ui.big2(tr('Go!', 'चला!')); snd.go?.(); } return; } const d = Math.hypot(P.x - r.p.x, P.z - r.p.z); if (Math.hypot(P.x - rx, P.z - rz) > 120) { rx = P.x; rz = P.z; G.path = route(P.x, P.z, r.p.x, r.p.z)?.p || null; } const t = (now - t0) / 1000; this.info = [`→ ${tr(...r.p.n)}`, `${ui.time(t)} · ${d > 950 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m'}`]; if (d < 45) { snd.good(); pay(60); hooks.score?.('grp', t); ui.card([tr(`You got there in ${ui.time(t)}`, `${ui.time(t)} मध्ये पोहोचलात`), '+₹60'], 3); stop(true); } } }); beamAt(r.p.x, r.p.z);
+}
+/* ---------- tag ---------- */
+/** Starts tag with everyone here; the one who starts it is it. */
+export function callTag() { const id = host?.me(); if (!id) return; const t = Date.now(); seen.tg = t; const g = { t, on: id, end: t + 180000 }; host.send({ tg: g }); tagNow(g); }
+function tagNow(g) {
+  const t = Date.now(), end = num(g.end, t, t + 180000, 0); if (!end) return; const was = tag; tag = { on: g.on, end, safe: performance.now() + 2600 }; const id = host.me(), it = g.on === id, n = it ? tr('You are', 'तुमच्यावर') : host.list.get(g.on)?.n || tr('Somebody is', 'कुणावर तरी'); ui.big2(it ? tr('You’re it!', 'तुमच्यावर राज्य!') : tr(`${n} is it`, `राज्य: ${n}`)); it ? snd.bad() : snd.bell(); if (was && G.on?.tagg) return; stop(true); let free = 0;
+  begin({ q: ['Tag', 'पकडापकडी'], tagg: 1, stop() { tag = null; }, tick(dt) { if (!tag) return; const me = host.me(), mine = tag.on === me, left = (tag.end - Date.now()) / 1000; if (!mine) free += dt; let b = null, d = 1e9; for (const f of host.list.values()) { const e = Math.hypot(f.x - P.x, f.z - P.z); if (e < d && Math.abs(f.y - P.y) < 4) { d = e; b = f; } } if (mine && b && performance.now() > tag.safe && d < (P.veh || b.vm ? 4.6 : 1.9)) { const q = { t: Date.now(), on: b.id, end: tag.end }; seen.tg = q.t; host.send({ tg: q }); tagNow(q); } const it = host.list.get(tag?.on); if (it) beamAt(it.x, it.z); this.info = [mine ? tr('Catch somebody!', 'कुणालातरी पकडा!') : tr('Run!', 'पळा!') + (it ? ` ${Math.round(Math.hypot(it.x - P.x, it.z - P.z))} m` : ''), `${ui.time(Math.max(0, left))} · ${tr('free', 'मोकळे')} ${Math.round(free)} s`]; if (left <= 0) { pay(Math.round(free / 2)); ui.card([tr(`Free for ${Math.round(free)} seconds`, `${Math.round(free)} सेकंद मोकळे`), `+₹${Math.round(free / 2)}`], free > 120 ? 3 : free > 80 ? 2 : 1); stop(true); } } });
+}
